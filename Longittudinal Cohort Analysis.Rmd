@@ -1,0 +1,654 @@
+---
+title: 'Longitudinal Cohort Analysis'
+author: "Yash Gaikwad"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: cosmo
+    code_folding: show
+  pdf_document:
+    toc: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+# Part 1 – Data Cleaning
+
+```{r}
+library(tidyverse)
+library(lubridate)
+library(knitr)
+library(kableExtra)
+library(survival)
+library(broom)
+```
+
+```{r}
+# Loading the datasets
+baseline_df <- read.csv("baseline_df.csv", stringsAsFactors = FALSE)
+visits_df   <- read.csv("visits_df.csv", stringsAsFactors = FALSE)
+outcomes_df <- read.csv("outcomes_df.csv", stringsAsFactors = FALSE)
+
+```
+
+## 1A. Exploring and Cleaning Individual Datasets
+
+### Baseline
+
+```{r}
+# Looking at the structure of the baseline dataset
+str(baseline_df)
+head(baseline_df)
+
+# Checking for any data quality issues
+table(baseline_df$sex)
+summary(baseline_df$age)
+
+# Looking at the plot of the baseline dataset
+ggplot(baseline_df, aes(x = age)) +
+  geom_histogram(binwidth = 5, fill = "steelblue", color = "white") +
+  labs(title = "Age Distribution at Baseline", x = "Age (years)", y = "Count") +
+  theme_minimal()
+
+# Plotting the sex coding distribution to visually see the quality issues
+ggplot(baseline_df, aes(x = sex)) +
+  geom_bar(fill = "steelblue") +
+  labs(title = "Sex Coding Before Cleaning", x = "Sex", y = "Count") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+After looking at the baseline dataset, the following data quality issues were found:
+
+- **Sex coding**: Multiple formats have been used in the dataset i.e (`Male`, `male`, `M`, `1`, `Female`, `female`, `F`, `2`).
+- **Date format**: `entry_date` is in `dd-Mon-YYYY` format (e.g., "24-Jul-2016").
+
+```{r}
+# Cleaning the baseline dataset
+baseline_clean <- baseline_df
+baseline_clean$id <- as.integer(trimws(as.character(baseline_clean$id)))
+
+baseline_clean <- baseline_clean %>%
+  mutate(
+    # Standardizing the sex coding
+    sex = case_when(
+      sex %in% c("Male", "male", "M", "1")   ~ "Male",
+      sex %in% c("Female", "female", "F", "2") ~ "Female",
+      TRUE ~ NA_character_),
+    
+    # Converting the date to a proper format
+    entry_date = dmy(entry_date),
+    
+    # Ensuring the height is numeric
+    height = as.numeric(height)
+  )
+
+# Verifying the cleaning of sex variable
+table(baseline_clean$sex, useNA = "ifany")
+```
+
+### Visits
+
+```{r}
+# Looking at the structure of the visits dataset
+str(visits_df)
+
+# Skimming through the distribution of Visit type
+table(visits_df$visit_type)
+
+# Looking at the summary statistics of ranges of BP
+summary(visits_df$sbp1)
+summary(visits_df$sbp2)
+summary(visits_df$sbp3)
+
+# Looking at the Boxplot to visualize outliers in SBP readings
+ggplot(visits_df, aes(y = as.numeric(sbp2))) +
+  geom_boxplot(fill = "steelblue") +
+  labs(title = "SBP2 Boxplot Before Cleaning", 
+       subtitle = "Dots represent outliers",
+       y = "SBP2 (mmHg)") +
+  theme_minimal()
+
+
+```
+
+After going through the visits dataset, the following issues were found:
+
+- **Visit type casing**: Same visit types recorded in different cases (e.g., `entry` vs `ENTRY`, `home` vs `HOME`, `m12` vs `M12`).
+- **Incorrect BP values**: Some readings are biologically implausible (e.g., SBP of 1, 400, or negative). These appear to be data entry errors.
+- **Missing BP readings**: `sbp3`/`dbp3` are `NA` for ~1,970 visits; `sbp2`/`dbp2` are `NA` for only 5 visits (which have all BP = NA).
+- **Medication data**: Home visits have `NA` for all structured medication columns.
+- **free_text_med**: Contains `ramipril` (ACE inhibitor), `olmesartan` (ARB), and `warfarin` (anticoagulant - not an antihypertensive medication), based on Google searches.
+
+```{r}
+# Cleaning the visits dataset after looking at the quality issues
+visits_clean <- read.csv("visits_df.csv", stringsAsFactors = FALSE)
+colnames(visits_clean)[1] <- "id"
+visits_clean[[1]] <- as.integer(trimws(as.character(visits_clean[[1]])))
+visits_clean[[2]] <- dmy(visits_clean[[2]])
+visits_clean[[3]] <- tolower(trimws(visits_clean[[3]]))
+
+visits_clean <- visits_clean %>%
+  mutate(
+    # Converting BP and weight columns to numeric
+    sbp1 = as.numeric(na_if(trimws(as.character(sbp1)), "NA")),
+    sbp2 = as.numeric(na_if(trimws(as.character(sbp2)), "NA")),
+    sbp3 = as.numeric(na_if(trimws(as.character(sbp3)), "NA")),
+    dbp1 = as.numeric(na_if(trimws(as.character(dbp1)), "NA")),
+    dbp2 = as.numeric(na_if(trimws(as.character(dbp2)), "NA")),
+    dbp3 = as.numeric(na_if(trimws(as.character(dbp3)), "NA")),
+    weight = as.numeric(na_if(trimws(as.character(weight)), "NA")),
+    
+    # Converting medication columns to numeric
+    amlodipine = as.integer(na_if(trimws(as.character(amlodipine)), "NA")),
+    bisoprolol = as.integer(na_if(trimws(as.character(bisoprolol)), "NA")),
+    captopril = as.integer(na_if(trimws(as.character(captopril)), "NA")),
+    carvedilol = as.integer(na_if(trimws(as.character(carvedilol)), "NA")),
+    enalapril = as.integer(na_if(trimws(as.character(enalapril)), "NA")),
+    furosemide = as.integer(na_if(trimws(as.character(furosemide)), "NA")),
+    hctz = as.integer(na_if(trimws(as.character(hctz)), "NA")),
+    lisinopril = as.integer(na_if(trimws(as.character(lisinopril)), "NA")),
+    losaratan = as.integer(na_if(trimws(as.character(losaratan)), "NA")),
+    metoprolol = as.integer(na_if(trimws(as.character(metoprolol)), "NA")),
+    aspirin = as.integer(na_if(trimws(as.character(aspirin)), "NA")),
+    atorvastatin = as.integer(na_if(trimws(as.character(atorvastatin)), "NA")),
+    simvastatin = as.integer(na_if(trimws(as.character(simvastatin)), "NA")),
+    metformin = as.integer(na_if(trimws(as.character(metformin)), "NA")),
+    glyburide = as.integer(na_if(trimws(as.character(glyburide)), "NA")),
+    
+    # Cleaning the free text med variable
+    free_text_med = trimws(as.character(free_text_med)),
+    free_text_med = na_if(free_text_med, "NA"),
+    free_text_med = na_if(free_text_med, "")
+  )
+
+# Setting implausible BP readings to NA (since plausible range is: SBP 60–300, DBP 30–200)
+visits_clean <- visits_clean %>%
+  mutate(
+    across(c(sbp1, sbp2, sbp3), ~ ifelse(!is.na(.) & (. < 60 | . > 300), NA, .)),
+    across(c(dbp1, dbp2, dbp3), ~ ifelse(!is.na(.) & (. < 30 | . > 200), NA, .))
+  )
+
+# Looking at the Boxplot after removing implausible values of SBP readings
+ggplot(visits_clean, aes(y = sbp2)) +
+  geom_boxplot(fill = "steelblue") +
+  labs(title = "SBP2 Boxplot After Cleaning", 
+       subtitle = "Implausible values removed",
+       y = "SBP2 (mmHg)") +
+  theme_minimal()
+
+```
+
+```{r}
+# Verifying the ranges of BP after cleaning
+cat("SBP2 range after cleaning:\n")
+summary(visits_clean$sbp2)
+cat("\nDBP2 range after cleaning:\n")
+summary(visits_clean$dbp2)
+```
+
+### Creating Average BP as per the exercise (2nd and 3rd Readings)
+
+AS per the instructions, we use the 2nd and 3rd blood pressure readings to create average values. If only one of the two readings is available, we use that single value.
+
+```{r}
+# Cleaning the visits dataset
+visits_clean <- visits_clean %>%
+  mutate(
+    avg_sbp = case_when(
+      !is.na(sbp2) & !is.na(sbp3) ~ (sbp2 + sbp3) / 2,
+      !is.na(sbp2) ~ sbp2,
+      !is.na(sbp3) ~ sbp3,
+      TRUE ~ NA_real_
+    ),
+    avg_dbp = case_when(
+      !is.na(dbp2) & !is.na(dbp3) ~ (dbp2 + dbp3) / 2,
+      !is.na(dbp2) ~ dbp2,
+      !is.na(dbp3) ~ dbp3,
+      TRUE ~ NA_real_
+    )
+  )
+
+# Looking at the summary after cleaning the dataset
+summary(visits_clean$avg_sbp)
+summary(visits_clean$avg_dbp)
+```
+
+### Creating Antihypertensive Medication Indicator
+
+Antihypertensive medications include: thiazides, calcium channel blockers, ARBs, ACE inhibitors, beta blockers, and loop diuretics. (As per the instructions).
+
+The `free_text_med` field contains `ramipril` (ACE inhibitor) and `olmesartan` (ARB), both antihypertensive medications. `warfarin` is an anticoagulant and is not classified as an antihypertensive, this is based on google search.
+
+Note: The exercise also lists Mineralocorticoid Receptor Antagonists (MRAs) as an antihypertensive medication, but no MRA medications appear in the structured or free-text fields.
+
+```{r}
+visits_clean <- visits_clean %>%
+  mutate(
+    on_antihtn_meds = case_when(
+      # Home visits: medication data not collected, setting it to NA
+      visit_type == "home" ~ NA_integer_,
+      # Clinic visits: checking structured medication columns + free text
+      TRUE ~ as.integer(
+        coalesce(amlodipine, 0L) == 1 |
+        coalesce(bisoprolol, 0L) == 1 |
+        coalesce(captopril, 0L) == 1 |
+        coalesce(carvedilol, 0L) == 1 |
+        coalesce(enalapril, 0L) == 1 |
+        coalesce(furosemide, 0L) == 1 |
+        coalesce(hctz, 0L) == 1 |
+        coalesce(lisinopril, 0L) == 1 |
+        coalesce(losaratan, 0L) == 1 |
+        coalesce(metoprolol, 0L) == 1 |
+        (!is.na(free_text_med) & free_text_med %in% c("ramipril", "olmesartan"))
+      )
+    )
+  )
+
+table(visits_clean$on_antihtn_meds, visits_clean$visit_type, useNA = "ifany")
+```
+
+### Outcomes
+
+```{r}
+# Looking at the outcomes dataset's structure
+str(outcomes_df)
+table(outcomes_df$exit_type)
+```
+
+```{r}
+# Cleaning the outcomes dataset
+outcomes_clean <- outcomes_df
+outcomes_clean$id <- as.integer(trimws(as.character(outcomes_clean$id)))
+
+outcomes_clean <- outcomes_clean %>%
+  mutate(
+    exit_date = dmy(exit_date),
+    exit_type = trimws(exit_type)
+  )
+```
+
+## 1B. Merging all three Datasets
+
+We merge baseline, visits, and outcomes into one long dataset. Each row represents a single visit, with the participant's baseline information and outcome information.
+
+```{r}
+# Merging all three clean datasets
+merged_df <- visits_clean %>%
+  left_join(baseline_clean, by = "id") %>%
+  left_join(outcomes_clean, by = "id")
+
+# Verifying the dimensions of the merged dataset
+cat("Merged dataset dimensions:", dim(merged_df), "\n")
+cat("Unique participants:", n_distinct(merged_df$id), "\n")
+cat("Visit types:\n")
+table(merged_df$visit_type)
+```
+
+### Defining Hypertension at Each Visit 
+
+A visit meets the hypertension threshold if (as per the instructions):
+
+- Average SBP ≥ 130 **or** average DBP ≥ 80 **or** on antihypertensive medication (this is based on the data that shows NA for all medication columns).
+
+```{r}
+merged_df <- merged_df %>%
+  mutate(
+    # Flagging where BP meets the hypertension threshold (SBP >= 130 or DBP >= 80)
+    # Looking if hypertension criteria is being met at each visit
+    htn_bp = (!is.na(avg_sbp) & avg_sbp >= 130) | (!is.na(avg_dbp) & avg_dbp >= 80),
+    htn_this_visit = case_when(
+      visit_type == "home" ~ as.integer(htn_bp),
+      TRUE ~ as.integer(htn_bp | coalesce(on_antihtn_meds, 0L) == 1)
+    )
+  )
+```
+
+### Identifying Baseline Hypertension Status
+
+Participants who already had hypertension at their entry visit were excluded, since we are only looking at new (incident) cases that developed during follow-up.
+
+
+```{r}
+# Checking which participant already had hypertension
+baseline_htn <- merged_df %>%
+  filter(visit_type == "entry") %>%
+  select(id, htn_this_visit) %>%
+  rename(htn_at_baseline = htn_this_visit)
+
+# Adding a baseline hypertension status to every row in dataset 
+merged_df <- merged_df %>%
+  left_join(baseline_htn, by = "id")
+
+# Checking how many participants had hypertension at baseline vs participants who did not
+table(merged_df %>% filter(visit_type == "entry") %>% pull(htn_at_baseline), useNA = "ifany")
+```
+
+### Calculating the Follow-Up Time
+
+The end of follow-up is defined as the **earliest** of:
+
+1. If the participants' develops the case hypertension, their follow-up ends there because they're no longer "at risk" of becoming a new case.
+2. If someone dies or exits the study, they can't be observed anymore, so follow-up ends there.
+3. The participants' last clinic or home visit.
+
+```{r}
+# Finding the last visit date for each participant
+last_seen <- merged_df %>%
+  filter(visit_type != "entry") %>%
+  group_by(id) %>%
+  summarise(last_visit_date = max(visit_date, na.rm = TRUE), .groups = "drop")
+
+merged_df <- merged_df %>%
+  left_join(last_seen, by = "id")
+```
+
+### Arranging Visits Chronologically
+
+```{r}
+merged_df <- merged_df %>%
+  arrange(id, visit_date)
+```
+
+## 1C. Saving our Merged Dataset
+
+```{r}
+write.csv(merged_df, "merged_dataset.csv", row.names = FALSE)
+cat("Merged dataset saved as merged_dataset.csv\n")
+cat("Dimensions:", dim(merged_df), "\n")
+```
+
+# Part 2 – Incident Hypertension
+
+## Setup: Defining the At-Risk Cohort from all of the participants
+
+We are only looking at participants who did not have disease at baseline i.e participants did not have hypertension when they entered the study.
+
+```{r}
+# Getting the IDs of participants who did not have a disease at baseline
+at_risk_ids <- merged_df %>%
+  filter(visit_type == "entry", htn_at_baseline == 0) %>%
+  pull(id)
+
+# Looking how many participants are in each group
+cat("Disease-free at baseline:", length(at_risk_ids), "\n")
+cat("Excluded (had HTN at baseline):", n_distinct(merged_df$id) - length(at_risk_ids), "\n")
+```
+
+## 2A. Definition A: First Clinic Visit with ≥130/80 mmHg or Antihypertensive Medication
+
+Incident hypertension is defined as the **first clinic visit** (scheduled or unscheduled - excludes home visits) where the participant meets the hypertension criteria. Home visits are excluded from the event definition here because medication data is not available during home visits.
+
+```{r}
+# For each participant at risk, we are finding the first post-baseline clinic visit meeting HTN criteria (as per the instructions)
+incident_a <- merged_df %>%
+  filter(id %in% at_risk_ids,
+         visit_type != "entry",
+         visit_type != "home") %>%
+  filter(htn_this_visit == 1) %>%
+  group_by(id) %>%
+  slice_min(visit_date, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  select(id, event_date_a = visit_date)
+
+cat("Incident HTN events (Definition A):", nrow(incident_a), "\n")
+```
+
+```{r}
+# Preparing the dataset for analysis for Definition A
+surv_a <- merged_df %>%
+  # Keeping the participants who do not have a disease at baseline and using their entry visit information
+  filter(id %in% at_risk_ids, visit_type == "entry") %>%
+  select(id, age, sex, height, weight, entry_date, exit_date, exit_type, last_visit_date,
+         avg_sbp, avg_dbp) %>%
+  distinct() %>%
+  # Adding the incident hypertension event date (only if they had any)
+  left_join(incident_a, by = "id") %>%
+  mutate(
+    # Did they develop hypertension? (1 = yes, 0 = no)
+    event_a = as.integer(!is.na(event_date_a)),
+    
+    # Follow-up ends at whichever comes first: event, death/exit, or last visit
+    end_date_a = pmin(
+      coalesce(event_date_a, as.Date("2099-01-01")),
+      coalesce(exit_date, as.Date("2099-01-01")),
+      coalesce(last_visit_date, as.Date("2099-01-01")),
+      na.rm = TRUE
+    ),
+    
+    # Calculating how long each participant was in the study (in years)
+    person_years_a = as.numeric(difftime(end_date_a, entry_date, units = "days")) / 365.25,
+    
+    # If someone's follow-up time is zero or negative, setting that to a minimum of 1 day for the analysis
+    person_years_a = pmax(person_years_a, 1/365.25),
+    
+    # Creating age group as per the instructions
+    age_group = cut(age, breaks = c(17, 29, 39, 49, 59, Inf),
+                    labels = c("18-29 years", "30-39 years", "40-49 years", 
+                               "50-59 years", "60+ years"),
+                    right = TRUE)
+  )
+```
+
+```{r}
+# Creating the incidence table 
+make_incidence_table <- function(data, event_col, py_col) {
+  calc_row <- function(df, label) {
+    tibble(
+      Category = label,
+      `Disease Free (n)` = nrow(df),
+      `Events (n)` = sum(df[[event_col]]),
+      `Person-years` = round(sum(df[[py_col]]), 1),
+      `Incidence per 1,000 PYs` = round((sum(df[[event_col]]) / sum(df[[py_col]])) * 1000, 1)
+    )
+  }
+  
+  bind_rows(
+    calc_row(data, "Total"),
+    calc_row(data %>% filter(sex == "Male"), "Male"),
+    calc_row(data %>% filter(sex == "Female"), "Female"),
+    calc_row(data %>% filter(age_group == "18-29 years"), "18-29 years"),
+    calc_row(data %>% filter(age_group == "30-39 years"), "30-39 years"),
+    calc_row(data %>% filter(age_group == "40-49 years"), "40-49 years"),
+    calc_row(data %>% filter(age_group == "50-59 years"), "50-59 years"),
+    calc_row(data %>% filter(age_group == "60+ years"), "60+ years")
+  )
+}
+
+# Creating the Table A
+table_a <- make_incidence_table(surv_a, "event_a", "person_years_a")
+
+
+# Displaying the incidence table
+kable(table_a, caption = "Table 1. Incidence of Hypertension (Definition A): First Clinic Visit with ≥130/80 mmHg or Antihypertensive Medication Use") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE) %>%
+  pack_rows("Sex", 2, 3) %>%
+  pack_rows("Age Group", 4, 8)
+```
+
+## 2B. Definition B: Second Clinic or Home Visit with ≥130/80 mmHg or Antihypertensive Medication
+
+A participant is considered to have hypertension only if they meet the criteria on two separate visits (clinic or home). The visits do not need to be back-to-back (consecutive). For home visits, we can only use BP since medication data wasn't collected.
+
+```{r}
+# Finding the visits where participants who were at risk met the hypertension criteria
+htn_visits_b <- merged_df %>%
+  filter(id %in% at_risk_ids,
+         visit_type != "entry") %>%
+  filter(htn_this_visit == 1) %>%
+  arrange(id, visit_date) %>%
+  group_by(id) %>%
+  mutate(htn_visit_num = row_number()) %>%
+  ungroup()
+
+# The event date is the 2nd time their BP was high (since Definition B requires 2 visits)
+incident_b <- htn_visits_b %>%
+  filter(htn_visit_num == 2) %>%
+  select(id, event_date_b = visit_date)
+
+cat("Incident HTN events (Definition B - 2nd visit):", nrow(incident_b), "\n")
+```
+
+```{r}
+# Preparing the dataset for analysis for Definition B
+surv_b <- merged_df %>%
+  filter(id %in% at_risk_ids, visit_type == "entry") %>%
+  select(id, age, sex, height, weight, entry_date, exit_date, exit_type, last_visit_date,
+         avg_sbp, avg_dbp) %>%
+  distinct() %>%
+  left_join(incident_b, by = "id") %>%
+  mutate(
+    # Did they develop hypertension? (1 = yes, 0 = no)
+    event_b = as.integer(!is.na(event_date_b)),
+    
+    end_date_b = pmin(
+      coalesce(event_date_b, as.Date("2099-01-01")),
+      coalesce(exit_date, as.Date("2099-01-01")),
+      coalesce(last_visit_date, as.Date("2099-01-01")),
+      na.rm = TRUE
+    ),
+    # Calculating how long each participant was in the study (in years)
+    person_years_b = as.numeric(difftime(end_date_b, entry_date, units = "days")) / 365.25,
+    person_years_b = pmax(person_years_b, 1/365.25),
+    
+    # Creating age group as per the instructions
+    age_group = cut(age, breaks = c(17, 29, 39, 49, 59, Inf),
+                    labels = c("18-29 years", "30-39 years", "40-49 years", 
+                               "50-59 years", "60+ years"),
+                    right = TRUE)
+  )
+```
+
+```{r}
+# Using the same function we created earlier to build Table B
+table_b <- make_incidence_table(surv_b, "event_b", "person_years_b")
+
+# Displaying the incidence table
+kable(table_b, caption = "Table 2. Incidence of Hypertension (Definition B): Second Clinic or Home Visit with ≥130/80 mmHg or Antihypertensive Medication Use") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE) %>%
+  pack_rows("Sex", 2, 3) %>%
+  pack_rows("Age Group", 4, 8)
+```
+
+# Part 3 - Regression
+
+We are using Cox proportional hazards regression to find which baseline factors (age, sex, BMI) are associated with developing hypertension, using **Definition A**.
+
+## Calculate Baseline BMI
+
+```{r}
+# Calculating each participant's weight when they entered the study
+entry_weight <- merged_df %>%
+  filter(visit_type == "entry") %>%
+  select(id, baseline_weight = weight)
+
+surv_a <- surv_a %>%
+  left_join(entry_weight, by = "id") %>%
+  mutate(
+    # BMI = weight (kg) / height (m)^2
+    bmi = baseline_weight / (height / 100)^2,
+    
+    # Creating categories for BMI according to WHO
+    bmi_cat = cut(bmi, breaks = c(0, 18.5, 25, 30, Inf),
+                  labels = c("Underweight (<18.5)", "Normal (18.5-24.9)", 
+                             "Overweight (25-29.9)", "Obese (30+)"),
+                  right = FALSE),
+    
+    # Dividing age by 10 so the regression shows risk per 10-year increase (as per the instructions)
+    age_10yr = age / 10,
+    
+    surv_time_a = person_years_a
+  )
+
+cat("BMI Summary:\n")
+summary(surv_a$bmi)
+cat("\nBMI Categories:\n")
+table(surv_a$bmi_cat, useNA = "ifany")
+```
+
+## Univariable Cox Regression
+
+```{r}
+# Running Cox regression for each variable
+cox_age <- coxph(Surv(surv_time_a, event_a) ~ age_10yr, data = surv_a)
+cox_sex <- coxph(Surv(surv_time_a, event_a) ~ sex, data = surv_a)
+cox_bmi <- coxph(Surv(surv_time_a, event_a) ~ bmi_cat, data = surv_a)
+
+# Combining all the univariable results into one for better interpretation and visuals
+uni_results <- bind_rows(
+  tidy(cox_age, conf.int = TRUE, exponentiate = TRUE) %>% mutate(model = "Age (per 10 years)"),
+  tidy(cox_sex, conf.int = TRUE, exponentiate = TRUE) %>% mutate(model = "Sex"),
+  tidy(cox_bmi, conf.int = TRUE, exponentiate = TRUE) %>% mutate(model = "BMI Category")
+) %>%
+  select(model, term, estimate, conf.low, conf.high, p.value) %>%
+  mutate(
+    HR = round(estimate, 2),
+    `95% CI` = paste0("(", round(conf.low, 2), ", ", round(conf.high, 2), ")"),
+    `p-value` = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  select(Model = model, Term = term, HR, `95% CI`, `p-value`)
+
+# Displaying the table
+kable(uni_results, caption = "Table 3. Univariable Cox Regression for Incident Hypertension (Definition A)") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+## Multivariable Cox Regression
+
+Adjusted for age (per 10-year increments), sex, and baseline BMI categories.
+
+```{r multivariable}
+# Running a multivariate Cox regression
+cox_multi <- coxph(Surv(surv_time_a, event_a) ~ age_10yr + sex + bmi_cat, data = surv_a)
+
+summary(cox_multi)
+
+# Formating the results into a clean table
+multi_results <- tidy(cox_multi, conf.int = TRUE, exponentiate = TRUE) %>%
+  mutate(
+    HR = round(estimate, 2),
+    `95% CI` = paste0("(", round(conf.low, 2), ", ", round(conf.high, 2), ")"),
+    `p-value` = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  select(Term = term, HR, `95% CI`, `p-value`)
+
+# Displaying the table
+kable(multi_results, caption = "Table 4. Multivariable Cox Regression for Incident Hypertension (Definition A)") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+## Model Diagnostics
+
+```{r diagnostics}
+# Checking the proportional hazards assumption
+ph_test <- cox.zph(cox_multi)
+print(ph_test)
+
+# Plotting the Schoenfeld residuals
+plot(ph_test)
+```
+
+# Summary
+
+This analysis merged three datasets (baseline, visits, outcomes) from a longitudinal cohort study of 4000 participants. After cleaning the data, I saw that 2204 participants did not have disease at baseline.
+
+The decisions I made after looking at the quality issues:
+
+- **Implausible BP values**: Individual BP readings were simply not plausible (SBP < 60 or > 300; DBP < 30 or > 200) and were set to missing before I calculated averages.
+- **Average BP**: This was calculated based on the 2nd and 3rd readings. When there was only one reading available, that single reading was used.
+- **Antihypertensive medication classification**:  `ramipril` (ACE inhibitor) and `olmesartan` (ARB) from the free-text medication field were counted as antihypertensive medications. Whereas`warfarin` was not as it is a blood-thinner (anticoagulant).
+- **Home visits**: Home visits did not have any medication data, so hypertension at home visits was based on BP criteria only.
+- **Follow-up**: Follow up was ended on whichever came first: developing hypertension, death/study exit, or last visit.
+
+# Results
+
+In both the univariable and multivariable Cox proportional hazard models, we see that none of the baseline factors i.e age, sex, or BMI were statistically significant in predicting hypertension in an individual (all of them had p-values > 0.05). This means the risk of developing hypertension was similar regardless of age, sex, or BMI categories. 
+The proportional hazard assumption was checked using Schoenfeld residuals and we saw that the assumption was not violated.
+
+
+```{r session-info}
+sessionInfo()
+```
